@@ -70,6 +70,11 @@ function parseBankStatement(text) {
     const refMatch  = narration.match(/(?:REF|UTR|CHQ|NEFT|IMPS|UPI)[:\s/]*([A-Z0-9]+)/i);
     const invMatch  = narration.match(/(?:INV|INVOICE|BILL)[:\s/#]*([A-Z0-9\-\/]+)/i);
 
+    // Bank narrations often embed the vendor GSTIN inline — capture it so it can
+    // be used as a reconciliation signal even though there's no structured column.
+    const gstinMatch = narration.match(/\b(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d])\b/);
+    const vendorGSTIN = gstinMatch?.[1] ?? null;
+
     transactions.push({
       transactionDate: parseDate(cells[0]),
       valueDate:       cells.length > 2 ? parseDate(cells[1]) : null,
@@ -80,7 +85,7 @@ function parseBankStatement(text) {
       credit,
       balance,
       vendorName:      null,   // bank statements rarely have vendor name
-      vendorGSTIN:     null,
+      vendorGSTIN,
     });
   }
 

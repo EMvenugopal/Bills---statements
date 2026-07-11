@@ -145,16 +145,19 @@ function scoreMatch(invoice, txn) {
   const amt = checkAmount(invoice, txn);
   const ven = checkVendor(invoice, txn);
   const ref = checkInvoiceRef(invoice, txn);
+  const gst = checkGSTIN(invoice, txn);
   const dt  = checkDate(invoice, txn);
 
-  // Date proximity is a tie-breaker: reward closer payments, penalise far ones.
-  const dateScore = dt.match === true ? 0.10 : dt.match === false ? 0 : 0.03;
+  // Date is only a soft tie-breaker: reward a plausible gap, never penalise a
+  // missing date (when the invoice date is absent we lean on vendor/GSTIN/amount).
+  const dateScore = dt.match === true ? 0.10 : 0;
 
-  // Weighted: amount (35%), invoice ref (30%), vendor (20%), date (10%)
+  // Weighted: amount (35%), invoice ref (30%), vendor (20%), GSTIN (15%), date (10%)
   return (
     (amt.match === true ? 0.35 : amt.match === null ? 0.08 : 0) +
     (ref.match === true ? 0.30 : ref.match === null ? 0.04 : 0) +
     (ven.match === true ? 0.20 : ven.match === null ? 0.04 : ven.similarity * 0.15) +
+    (gst.match === true ? 0.15 : gst.match === null ? 0.04 : 0) +
     dateScore
   );
 }

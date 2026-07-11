@@ -53,31 +53,56 @@ async function extractFromPdf(filePath) {
 async function extractFromImage(filePath) {
   logger.info(`Running OCR on: ${path.basename(filePath)}`);
 
-  // Preprocess: upscale, grayscale, boost contrast, sharpen
-  const preprocessedPath = filePath + '_preprocessed.png';
+  const metadata = await sharp(filePath).metadata();
+
+  // Upscale so the text is large enough for Tesseract. Target ~300 DPI, or at
+  // least a 2000px-wide image if DPI is unknown (common with phone photos).
+  const targetDpi = 300;
+  const scale = metadata.dpi && metadata.dpi > 0 && metadata.dpi < targetDpi
+    ? Math.ceil(targetDpi / metadata.dpi)
+    : (metadata.width && metadata.width < 2000 ? Math.ceil(2000 / metadata.width) : 1);
+
+  const resized = sharp(filePath).resize({
+    width: Math.round((metadata.width || 0) * scale) || undefined,
+    withoutEnlargement: false,
+  });
+
+  // Try several preprocessing strategies — different scans respond to different
+  // treatments (low contrast, noisy, shaded). Keep the one Tesseract is most
+  // confident in.
+  const variants = [
+    {
+      name: 'contrast',
+      pipe: resized.clone().grayscale().normalise().linear(1.6, -30)
+        .sharpen({ sigma: 1.5, m1: 0, m2: 2 }),
+    },
+    {
+      name: 'binary',
+      pipe: resized.clone().grayscale().normalise().linear(2.2, -45).threshold(160),
+    },
+    {
+      name: 'denoise',
+      pipe: resized.clone().grayscale().normalise().median(1)
+        .linear(1.4, -20).sharpen({ sigma: 1, m1: 0, m2: 2 }),
+    },
+  ];
+
+  const worker = await createWorker('eng');
+  let best = { text: '', confidence: -1, name: null };
+
   try {
-    const metadata = await sharp(filePath).metadata();
-    const scale = metadata.dpi && metadata.dpi < 200 ? Math.ceil(200 / metadata.dpi) : 1;
-
-    await sharp(filePath)
-      .resize({ width: metadata.width * scale, withoutEnlargement: false })
-      .grayscale()
-      .normalise()
-      .gamma(1.2)
-      .sharpen({ sigma: 2, m1: 0, m2: 3 })
-      .linear(1.4, -20)
-      .png()
-      .toFile(preprocessedPath);
-
-    const worker = await createWorker('eng');
-    try {
-      const { data } = await worker.recognize(preprocessedPath);
-      logger.info(`OCR complete: confidence ${data.confidence.toFixed(1)}%`);
-      return { text: data.text, pageCount: 1, isImageBased: true };
-    } finally {
-      await worker.terminate();
+    for (const v of variants) {
+      const buf = await v.pipe.png().toBuffer();
+      const { data } = await worker.recognize(buf);
+      logger.info(`OCR variant '${v.name}': confidence ${data.confidence.toFixed(1)}%`);
+      if (data.confidence > best.confidence) {
+        best = { text: data.text, confidence: data.confidence, name: v.name };
+      }
     }
   } finally {
-    fs.promises.unlink(preprocessedPath).catch(() => {});
+    await worker.terminate();
   }
+
+  logger.info(`OCR complete (best=${best.name}): confidence ${best.confidence.toFixed(1)}%`);
+  return { text: best.text, pageCount: 1, isImageBased: true };
 }
